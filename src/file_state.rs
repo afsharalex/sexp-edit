@@ -364,6 +364,367 @@ impl FileState {
         }
     }
 
+    // ---- Paredit operations ----
+
+    /// Wrap a node in a new form. Like Paredit `wrap-around`.
+    /// `(a b c)` with wrap on `b` using head="let" extras=["[x 1]"] =>
+    /// `(a (let [x 1] b) c)`
+    pub fn wrap_node(
+        &mut self,
+        node_id: NodeId,
+        head: &str,
+        extras: &[String],
+        delimiter: &str,
+    ) -> Result<(), String> {
+        let info = self
+            .node_map
+            .get(&node_id)
+            .ok_or_else(|| format!("Node #{} not found", node_id))?;
+        if node_id == 0 {
+            return Err("Cannot wrap the root node".to_string());
+        }
+
+        let (open, close) = match delimiter {
+            "bracket" => ("[", "]"),
+            "brace" => ("{", "}"),
+            _ => ("(", ")"),
+        };
+
+        let node_text = info.text.clone();
+        let mut wrapper = format!("{}{}", open, head);
+        for extra in extras {
+            wrapper.push(' ');
+            wrapper.push_str(extra);
+        }
+        wrapper.push(' ');
+        wrapper.push_str(&node_text);
+        wrapper.push_str(close);
+
+        self.replace_node(node_id, &wrapper, false)?;
+        Ok(())
+    }
+
+    /// Remove a list's delimiters, promoting children into parent.
+    /// Like Paredit `splice-sexp`.
+    /// `(a (b c d) e)` with splice on `(b c d)` => `(a b c d e)`
+    pub fn splice_node(&mut self, node_id: NodeId) -> Result<(), String> {
+        let info = self
+            .node_map
+            .get(&node_id)
+            .ok_or_else(|| format!("Node #{} not found", node_id))?;
+
+        match info.node_type {
+            NodeType::List | NodeType::Vector | NodeType::Map | NodeType::Set => {}
+            _ => {
+                return Err(format!(
+                    "Node #{} is not a collection (type: {:?}), cannot splice",
+                    node_id, info.node_type
+                ));
+            }
+        }
+
+        let _child_ids = info.children.clone();
+        let _parent_id = info
+            .parent
+            .ok_or_else(|| "Cannot splice node without parent".to_string())?;
+
+        let path = self
+            .path_to_node(node_id)
+            .ok_or_else(|| format!("Could not find path to node #{}", node_id))?;
+
+        let parent_path = &path[..path.len() - 1];
+        let child_idx = path[path.len() - 1];
+
+        // Collect the child nodes before mutating
+        let mut target = &self.root;
+        for &idx in &path {
+            target = &target.children[idx];
+        }
+        let children: Vec<Node> = target.children.clone();
+
+        // Navigate to parent and splice
+        let mut parent = &mut self.root;
+        for &idx in parent_path {
+            parent = &mut parent.children[idx];
+        }
+        parent.children.splice(child_idx..=child_idx, children);
+
+        self.reserialize();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Expand a list to include an adjacent sibling. Like Paredit `slurp`.
+    /// Forward: `(a b) c` => `(a b c)`
+    /// Backward: `a (b c)` => `(a b c)`
+    pub fn slurp_node(&mut self, node_id: NodeId, forward: bool) -> Result<(), String> {
+        let info = self
+            .node_map
+            .get(&node_id)
+            .ok_or_else(|| format!("Node #{} not found", node_id))?;
+
+        match info.node_type {
+            NodeType::List | NodeType::Vector | NodeType::Map | NodeType::Set => {}
+            _ => {
+                return Err(format!(
+                    "Node #{} is not a collection, cannot slurp",
+                    node_id
+                ));
+            }
+        }
+
+        let parent_id = info
+            .parent
+            .ok_or_else(|| "Cannot slurp: node has no parent".to_string())?;
+        let parent_info = self
+            .node_map
+            .get(&parent_id)
+            .ok_or_else(|| "Parent not found".to_string())?;
+        let siblings = &parent_info.children;
+        let my_idx = siblings
+            .iter()
+            .position(|&c| c == node_id)
+            .ok_or_else(|| "Node not found in parent's children".to_string())?;
+
+        if forward {
+            if my_idx + 1 >= siblings.len() {
+                return Err("No next sibling to slurp forward".to_string());
+            }
+        } else if my_idx == 0 {
+            return Err("No previous sibling to slurp backward".to_string());
+        }
+
+        let path = self
+            .path_to_node(node_id)
+            .ok_or_else(|| format!("Could not find path to #{}", node_id))?;
+        let parent_path = &path[..path.len() - 1];
+        let my_child_idx = path[path.len() - 1];
+
+        // Navigate to parent
+        let mut parent = &mut self.root;
+        for &idx in parent_path {
+            parent = &mut parent.children[idx];
+        }
+
+        if forward {
+            let sibling = parent.children.remove(my_child_idx + 1);
+            parent.children[my_child_idx].children.push(sibling);
+        } else {
+            let sibling = parent.children.remove(my_child_idx - 1);
+            // my_child_idx shifted left by 1 after removal
+            parent.children[my_child_idx - 1]
+                .children
+                .insert(0, sibling);
+        }
+
+        self.reserialize();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Shrink a list by pushing a child out. Like Paredit `barf`.
+    /// Forward: `(a b c)` => `(a b) c`
+    /// Backward: `(a b c)` => `a (b c)`
+    pub fn barf_node(&mut self, node_id: NodeId, forward: bool) -> Result<(), String> {
+        let info = self
+            .node_map
+            .get(&node_id)
+            .ok_or_else(|| format!("Node #{} not found", node_id))?;
+
+        match info.node_type {
+            NodeType::List | NodeType::Vector | NodeType::Map | NodeType::Set => {}
+            _ => {
+                return Err(format!(
+                    "Node #{} is not a collection, cannot barf",
+                    node_id
+                ));
+            }
+        }
+
+        if info.children.is_empty() {
+            return Err("Cannot barf from an empty collection".to_string());
+        }
+
+        let path = self
+            .path_to_node(node_id)
+            .ok_or_else(|| format!("Could not find path to #{}", node_id))?;
+        let parent_path = &path[..path.len() - 1];
+        let my_child_idx = path[path.len() - 1];
+
+        let mut parent = &mut self.root;
+        for &idx in parent_path {
+            parent = &mut parent.children[idx];
+        }
+
+        if forward {
+            let ejected = parent.children[my_child_idx].children.pop().unwrap();
+            parent.children.insert(my_child_idx + 1, ejected);
+        } else {
+            let ejected = parent.children[my_child_idx].children.remove(0);
+            parent.children.insert(my_child_idx, ejected);
+        }
+
+        self.reserialize();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Replace a node's parent with the node itself. Like Paredit `raise-sexp`.
+    /// `(a (b c) d)` with raise on `c` => `(a c d)`
+    pub fn raise_node(&mut self, node_id: NodeId) -> Result<(), String> {
+        let info = self
+            .node_map
+            .get(&node_id)
+            .ok_or_else(|| format!("Node #{} not found", node_id))?;
+        let parent_id = info
+            .parent
+            .ok_or_else(|| "Cannot raise: node has no parent".to_string())?;
+        if parent_id == 0 {
+            return Err("Cannot raise: parent is the root".to_string());
+        }
+
+        let node_text = info.text.clone();
+        self.replace_node(parent_id, &node_text, false)?;
+        Ok(())
+    }
+
+    /// Swap two sibling nodes. Like Paredit `transpose`.
+    pub fn transpose_nodes(&mut self, node_id_a: NodeId, node_id_b: NodeId) -> Result<(), String> {
+        let info_a = self
+            .node_map
+            .get(&node_id_a)
+            .ok_or_else(|| format!("Node #{} not found", node_id_a))?;
+        let info_b = self
+            .node_map
+            .get(&node_id_b)
+            .ok_or_else(|| format!("Node #{} not found", node_id_b))?;
+
+        if info_a.parent != info_b.parent {
+            return Err(format!(
+                "Nodes #{} and #{} are not siblings",
+                node_id_a, node_id_b
+            ));
+        }
+
+        let parent_id = info_a
+            .parent
+            .ok_or_else(|| "Cannot transpose root-level nodes this way".to_string())?;
+        let parent_info = self
+            .node_map
+            .get(&parent_id)
+            .ok_or_else(|| "Parent not found".to_string())?;
+
+        let idx_a = parent_info
+            .children
+            .iter()
+            .position(|&c| c == node_id_a)
+            .ok_or_else(|| "Node A not found in parent".to_string())?;
+        let idx_b = parent_info
+            .children
+            .iter()
+            .position(|&c| c == node_id_b)
+            .ok_or_else(|| "Node B not found in parent".to_string())?;
+
+        let path_parent = self
+            .path_to_node(parent_id)
+            .ok_or_else(|| "Could not find path to parent".to_string())?;
+
+        let mut parent = &mut self.root;
+        for &idx in &path_parent {
+            parent = &mut parent.children[idx];
+        }
+        parent.children.swap(idx_a, idx_b);
+
+        self.reserialize();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Replace a top-level form by index with Parinfer fallback.
+    pub fn write_top_level(
+        &mut self,
+        index: usize,
+        text: &str,
+        auto_fix: bool,
+    ) -> Result<(), String> {
+        if index >= self.root.children.len() {
+            return Err(format!(
+                "Top-level index {} out of range (file has {} forms)",
+                index,
+                self.root.children.len()
+            ));
+        }
+
+        let fixed = if auto_fix {
+            self.parinfer_fix(text)?
+        } else {
+            text.to_string()
+        };
+
+        let parsed = parser::parse(&fixed, self.language);
+        if parsed
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == parser::Severity::Error)
+        {
+            return Err(format!(
+                "Replacement has parse errors: {}",
+                parsed
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("{}:{}: {}", d.line, d.col, d.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
+        }
+
+        if parsed.root.children.len() == 1 {
+            self.root.children[index] = parsed.root.children.into_iter().next().unwrap();
+        } else {
+            self.root
+                .children
+                .splice(index..=index, parsed.root.children);
+        }
+
+        self.reserialize();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Show diff between on-disk file and in-memory state.
+    pub fn diff(&self) -> Result<String, String> {
+        let on_disk = std::fs::read_to_string(&self.path)
+            .map_err(|e| format!("Could not read file: {}", e))?;
+
+        if on_disk == self.source {
+            return Ok(String::new());
+        }
+
+        let mut diff = String::new();
+        diff.push_str(&format!("--- a/{}\n", self.path.display()));
+        diff.push_str(&format!("+++ b/{}\n", self.path.display()));
+
+        let old_lines: Vec<&str> = on_disk.lines().collect();
+        let new_lines: Vec<&str> = self.source.lines().collect();
+
+        // Simple line-by-line diff
+        let max = old_lines.len().max(new_lines.len());
+        for i in 0..max {
+            let old = old_lines.get(i).copied().unwrap_or("");
+            let new = new_lines.get(i).copied().unwrap_or("");
+            if old != new {
+                if !old.is_empty() {
+                    diff.push_str(&format!("-{}\n", old));
+                }
+                if !new.is_empty() {
+                    diff.push_str(&format!("+{}\n", new));
+                }
+            }
+        }
+
+        Ok(diff)
+    }
+
     /// Render the tree as an annotated ASCII string.
     pub fn render_tree(&self, max_depth: Option<usize>, show_ids: bool) -> String {
         let mut out = String::new();
@@ -561,6 +922,120 @@ mod tests {
         let bar_id = list.children[1];
         state.replace_node(bar_id, "baz", false).unwrap();
         assert!(state.dirty);
+    }
+
+    #[test]
+    fn wrap_node() {
+        let mut state = FileState::from_text("test.clj", "(a b c)", None);
+        let root = state.get_node(0).unwrap();
+        let list_id = root.children[0];
+        let list = state.get_node(list_id).unwrap();
+        let b_id = list.children[1]; // "b"
+
+        state
+            .wrap_node(b_id, "let", &["[x 1]".to_string()], "paren")
+            .unwrap();
+        assert!(state.source.contains("let"));
+        assert!(state.source.contains("[x 1]"));
+        assert!(state.source.contains("b"));
+    }
+
+    #[test]
+    fn splice_node() {
+        let mut state = FileState::from_text("test.clj", "(a (b c) d)", None);
+        let root = state.get_node(0).unwrap();
+        let outer_id = root.children[0];
+        let outer = state.get_node(outer_id).unwrap();
+        let inner_id = outer.children[1]; // (b c)
+
+        state.splice_node(inner_id).unwrap();
+        // Should be (a b c d) now
+        assert!(state.source.contains("a"));
+        assert!(state.source.contains("b"));
+        assert!(state.source.contains("c"));
+        assert!(state.source.contains("d"));
+        // Inner parens removed — should be flat
+        let root = state.get_node(0).unwrap();
+        let list = state.get_node(root.children[0]).unwrap();
+        assert_eq!(list.children.len(), 4);
+    }
+
+    #[test]
+    fn slurp_forward() {
+        let mut state = FileState::from_text("test.clj", "((a b) c)", None);
+        let root = state.get_node(0).unwrap();
+        let outer_id = root.children[0];
+        let outer = state.get_node(outer_id).unwrap();
+        let inner_id = outer.children[0]; // (a b)
+
+        state.slurp_node(inner_id, true).unwrap();
+        // (a b) c => (a b c), so outer becomes ((a b c))
+        let root = state.get_node(0).unwrap();
+        let outer = state.get_node(root.children[0]).unwrap();
+        assert_eq!(outer.children.len(), 1); // inner absorbed c
+        let inner = state.get_node(outer.children[0]).unwrap();
+        assert_eq!(inner.children.len(), 3); // a, b, c
+    }
+
+    #[test]
+    fn barf_forward() {
+        let mut state = FileState::from_text("test.clj", "((a b c))", None);
+        let root = state.get_node(0).unwrap();
+        let outer_id = root.children[0];
+        let outer = state.get_node(outer_id).unwrap();
+        let inner_id = outer.children[0]; // (a b c)
+
+        state.barf_node(inner_id, true).unwrap();
+        // (a b c) => (a b) c, so outer becomes ((a b) c)
+        let root = state.get_node(0).unwrap();
+        let outer = state.get_node(root.children[0]).unwrap();
+        assert_eq!(outer.children.len(), 2);
+    }
+
+    #[test]
+    fn raise_node() {
+        let mut state = FileState::from_text("test.clj", "(a (b c) d)", None);
+        let root = state.get_node(0).unwrap();
+        let outer_id = root.children[0];
+        let outer = state.get_node(outer_id).unwrap();
+        let inner_id = outer.children[1]; // (b c)
+        let inner = state.get_node(inner_id).unwrap();
+        let c_id = inner.children[1]; // "c"
+
+        state.raise_node(c_id).unwrap();
+        // c replaces (b c), so result is (a c d)
+        assert!(state.source.contains("a"));
+        assert!(state.source.contains("c"));
+        assert!(state.source.contains("d"));
+        // "b" should be gone (it was inside the replaced parent)
+        let root = state.get_node(0).unwrap();
+        let list = state.get_node(root.children[0]).unwrap();
+        assert_eq!(list.children.len(), 3); // a, c, d
+    }
+
+    #[test]
+    fn transpose_nodes() {
+        let mut state = FileState::from_text("test.clj", "(a b c)", None);
+        let root = state.get_node(0).unwrap();
+        let list_id = root.children[0];
+        let list = state.get_node(list_id).unwrap();
+        let a_id = list.children[0];
+        let c_id = list.children[2];
+
+        state.transpose_nodes(a_id, c_id).unwrap();
+        // (a b c) => (c b a)
+        assert!(state.source.contains("c"));
+        assert!(state.source.contains("b"));
+        assert!(state.source.contains("a"));
+    }
+
+    #[test]
+    fn write_top_level() {
+        let mut state = FileState::from_text("test.clj", "(foo)\n\n(bar)", None);
+        state.write_top_level(1, "(baz qux)", false).unwrap();
+        assert!(state.source.contains("baz"));
+        assert!(!state.source.contains("bar"));
+        assert!(state.source.contains("foo"));
     }
 
     #[test]

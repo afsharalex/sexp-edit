@@ -117,6 +117,88 @@ pub struct FileRequest {
     pub path: String,
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct WrapRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Node ID to wrap")]
+    pub node_id: u32,
+    #[schemars(description = "Symbol/keyword at the head of the wrapper form")]
+    pub head: String,
+    #[schemars(description = "Additional expressions to insert before the wrapped node")]
+    pub extras: Option<Vec<String>>,
+    #[schemars(description = "Wrapper delimiter: paren (default), bracket, brace")]
+    pub delimiter: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SpliceRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "List node ID to splice (remove delimiters, promote children)")]
+    pub node_id: u32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct SlurpRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "List node ID to expand")]
+    pub node_id: u32,
+    #[schemars(
+        description = "Direction: forward (absorb next sibling) or backward (absorb previous)"
+    )]
+    pub direction: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct BarfRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "List node ID to shrink")]
+    pub node_id: u32,
+    #[schemars(
+        description = "Direction: forward (eject last child) or backward (eject first child)"
+    )]
+    pub direction: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct RaiseRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Node ID to raise (replaces its parent)")]
+    pub node_id: u32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct TransposeRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "First node ID")]
+    pub node_id_a: u32,
+    #[schemars(description = "Second node ID (must be sibling of first)")]
+    pub node_id_b: u32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct WriteTopLevelRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "0-based index of the top-level form to replace")]
+    pub index: usize,
+    #[schemars(description = "New source text for this form")]
+    pub text: String,
+    #[schemars(description = "Parinfer mode: indent (default), paren, smart, none")]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct DiffRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+}
+
 // ---------------------------------------------------------------------------
 // Response types
 // ---------------------------------------------------------------------------
@@ -192,6 +274,12 @@ struct SaveResponse {
     success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct DiffResponse {
+    has_changes: bool,
+    diff: String,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -704,6 +792,213 @@ impl SexpEditServer {
             Err(e) => Json(SaveResponse {
                 success: false,
                 error: Some(e),
+            }),
+        }
+    }
+
+    // ---- Paredit operations ----
+
+    #[tool(
+        name = "sexp_wrap",
+        description = "Wrap a node in a new form. Example: wrapping `x` with head='let' extras=['[x 1]'] produces `(let [x 1] x)`."
+    )]
+    async fn sexp_wrap(&self, Parameters(req): Parameters<WrapRequest>) -> Json<MutationResponse> {
+        let extras = req.extras.unwrap_or_default();
+        let delimiter = req.delimiter.as_deref().unwrap_or("paren");
+        match self.with_session(&req.path, |state| {
+            state.wrap_node(req.node_id, &req.head, &extras, delimiter)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_splice",
+        description = "Remove a list's delimiters, promoting its children into the parent. Example: `(a (b c) d)` splicing `(b c)` produces `(a b c d)`."
+    )]
+    async fn sexp_splice(
+        &self,
+        Parameters(req): Parameters<SpliceRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            state.splice_node(req.node_id)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_slurp",
+        description = "Expand a list to include an adjacent sibling. Forward: `(a b) c` => `(a b c)`. Backward: `a (b c)` => `(a b c)`."
+    )]
+    async fn sexp_slurp(
+        &self,
+        Parameters(req): Parameters<SlurpRequest>,
+    ) -> Json<MutationResponse> {
+        let forward = req.direction != "backward";
+        match self.with_session(&req.path, |state| {
+            state.slurp_node(req.node_id, forward)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_barf",
+        description = "Shrink a list by pushing a child out. Forward: `(a b c)` => `(a b) c`. Backward: `(a b c)` => `a (b c)`."
+    )]
+    async fn sexp_barf(&self, Parameters(req): Parameters<BarfRequest>) -> Json<MutationResponse> {
+        let forward = req.direction != "backward";
+        match self.with_session(&req.path, |state| {
+            state.barf_node(req.node_id, forward)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_raise",
+        description = "Replace a node's parent with the node itself. Example: `(a (b c) d)` raising `c` produces `(a c d)`."
+    )]
+    async fn sexp_raise(
+        &self,
+        Parameters(req): Parameters<RaiseRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            state.raise_node(req.node_id)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_transpose",
+        description = "Swap two sibling nodes. Both nodes must share the same parent."
+    )]
+    async fn sexp_transpose(
+        &self,
+        Parameters(req): Parameters<TransposeRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            state.transpose_nodes(req.node_id_a, req.node_id_b)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_write_top_level",
+        description = "Replace a single top-level form by index with Parinfer fallback."
+    )]
+    async fn sexp_write_top_level(
+        &self,
+        Parameters(req): Parameters<WriteTopLevelRequest>,
+    ) -> Json<MutationResponse> {
+        let auto_fix = req.mode.as_deref() != Some("none");
+        match self.with_session(&req.path, |state| {
+            state.write_top_level(req.index, &req.text, auto_fix)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_diff",
+        description = "Show the diff between the on-disk file and the current in-memory state."
+    )]
+    async fn sexp_diff(&self, Parameters(req): Parameters<DiffRequest>) -> Json<DiffResponse> {
+        match self.with_session(&req.path, |state| state.diff()) {
+            Ok(diff_text) => Json(DiffResponse {
+                has_changes: !diff_text.is_empty(),
+                diff: diff_text,
+            }),
+            Err(e) => Json(DiffResponse {
+                has_changes: false,
+                diff: format!("Error: {}", e),
             }),
         }
     }

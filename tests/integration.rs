@@ -1005,3 +1005,198 @@ fn mcp_save() {
     assert!(content.contains("baz"));
     assert!(!content.contains("bar"));
 }
+
+/// Helper: open a file then call a tool, return the last JSON response.
+fn open_then_call(path: &std::path::Path, tool_call: &str) -> serde_json::Value {
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        tool_call
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap_or("{}");
+    serde_json::from_str(last).unwrap()
+}
+
+// =========================================================================
+// MCP Paredit operations (B.2)
+// =========================================================================
+
+#[test]
+fn mcp_tools_list_includes_paredit_tools() {
+    let response = init_then(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let tools = json["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"sexp_wrap"));
+    assert!(names.contains(&"sexp_splice"));
+    assert!(names.contains(&"sexp_slurp"));
+    assert!(names.contains(&"sexp_barf"));
+    assert!(names.contains(&"sexp_raise"));
+    assert!(names.contains(&"sexp_transpose"));
+    assert!(names.contains(&"sexp_write_top_level"));
+    assert!(names.contains(&"sexp_diff"));
+}
+
+#[test]
+fn mcp_wrap() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(a b c)\n").unwrap();
+
+    // Wrap "b" (node #3: #0=file, #1=list, #2=a, #3=b, #4=c) with "let"
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_wrap","arguments":{{"path":"{}","node_id":3,"head":"let","extras":["[x 1]"]}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    assert!(sc["tree"].as_str().unwrap().contains("let"));
+}
+
+#[test]
+fn mcp_splice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(a (b c) d)\n").unwrap();
+
+    // Splice (b c) — node #3: #0=file, #1=list, #2=a, #3=(b c), ...
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_splice","arguments":{{"path":"{}","node_id":3}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    let tree = sc["tree"].as_str().unwrap();
+    // After splice, should have a b c d as siblings
+    assert!(tree.contains("symbol a"));
+    assert!(tree.contains("symbol b"));
+    assert!(tree.contains("symbol c"));
+    assert!(tree.contains("symbol d"));
+}
+
+#[test]
+fn mcp_slurp_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "((a b) c)\n").unwrap();
+
+    // Slurp forward on (a b) — absorb c
+    // #0=file, #1=outer, #2=(a b), #3=a, #4=b, #5=c
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_slurp","arguments":{{"path":"{}","node_id":2,"direction":"forward"}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    assert_eq!(json["result"]["structuredContent"]["success"], true);
+}
+
+#[test]
+fn mcp_barf_forward() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "((a b c))\n").unwrap();
+
+    // Barf forward on (a b c) — eject c
+    // #0=file, #1=outer, #2=(a b c), ...
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_barf","arguments":{{"path":"{}","node_id":2,"direction":"forward"}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    assert_eq!(json["result"]["structuredContent"]["success"], true);
+}
+
+#[test]
+fn mcp_raise() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(a (b c) d)\n").unwrap();
+
+    // Raise "c" — replaces (b c) with c
+    // #0=file, #1=list, #2=a, #3=(b c), #4=b, #5=c, #6=d
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_raise","arguments":{{"path":"{}","node_id":5}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+}
+
+#[test]
+fn mcp_transpose() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(a b c)\n").unwrap();
+
+    // Transpose a and c — #2=a, #4=c
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_transpose","arguments":{{"path":"{}","node_id_a":2,"node_id_b":4}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    assert_eq!(json["result"]["structuredContent"]["success"], true);
+}
+
+#[test]
+fn mcp_write_top_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo)\n\n(bar)\n").unwrap();
+
+    // Replace second top-level form
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_write_top_level","arguments":{{"path":"{}","index":1,"text":"(baz qux)"}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    assert!(sc["tree"].as_str().unwrap().contains("baz"));
+}
+
+#[test]
+fn mcp_diff() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    // Open, replace, then diff
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let replace_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_replace","arguments":{{"path":"{}","node_id":3,"expr":"baz"}}}}}}"#,
+        path.display()
+    );
+    let diff_req = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"sexp_diff","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        replace_req,
+        diff_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["has_changes"], true);
+    assert!(sc["diff"].as_str().unwrap().contains("baz"));
+}

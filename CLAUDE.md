@@ -70,6 +70,14 @@ make all          # fmt + clippy + test + build
 - `sexp_replace` - Replace a subtree with new content (auto Parinfer fix)
 - `sexp_insert` - Insert a new node as child of a list at a position
 - `sexp_delete` - Remove a node and its children
+- `sexp_wrap` - Wrap a node in a new form (Paredit wrap-around)
+- `sexp_splice` - Remove delimiters, promote children into parent
+- `sexp_slurp` - Expand a list to absorb an adjacent sibling
+- `sexp_barf` - Shrink a list by ejecting a child
+- `sexp_raise` - Replace a node's parent with the node itself
+- `sexp_transpose` - Swap two sibling nodes
+- `sexp_write_top_level` - Replace a top-level form by index
+- `sexp_diff` - Show diff between on-disk and in-memory state
 - `sexp_save` - Flush in-memory state to disk (validates first)
 - `sexp_close` - Release file session state
 
@@ -90,7 +98,6 @@ Clojure (`.clj`, `.cljs`, `.cljc`, `.edn`), Common Lisp (`.lisp`, `.lsp`, `.cl`,
 
 ## What's next
 
-- Paredit operations (wrap, splice, slurp, barf, raise, transpose)
 - Tree-sitter integration for incremental parsing and language-specific node types
 - Multi-language tree-sitter grammars
 - Macro/special form indentation rules
