@@ -36,6 +36,20 @@ will be automatically inferred from your indentation. You may emit approximate
 or missing closing delimiters -- sexp-edit will correct them. Your indentation
 MUST accurately reflect the intended nesting structure."#;
 
+const MCP_CONFIG: &str = r#"
+# MCP server configuration
+# sexp-edit also runs as an MCP server for structured editing.
+# Add to your MCP config to enable sexp_write and sexp_validate tools:
+#
+# {
+#   "mcpServers": {
+#     "sexp-edit": {
+#       "command": "sexp-edit",
+#       "args": ["--mcp"]
+#     }
+#   }
+# }"#;
+
 pub fn run(args: &SetupArgs) -> Result<i32, AppError> {
     match args.target.as_str() {
         "claude-code" => print_claude_code(),
@@ -77,6 +91,18 @@ fn print_claude_code() {
       }}
     ]
   }}
+}}
+
+# MCP server (recommended for structured editing via tool calls)
+# Add to .claude/mcp.json (project) or ~/.claude/mcp.json (global):
+
+{{
+  "mcpServers": {{
+    "sexp-edit": {{
+      "command": "sexp-edit",
+      "args": ["--mcp"]
+    }}
+  }}
 }}"#
     );
 }
@@ -84,16 +110,19 @@ fn print_claude_code() {
 fn print_cursor() {
     println!("# Add the following to .cursorrules in your project root:\n");
     println!("{}", UNIVERSAL_INSTRUCTIONS);
+    println!("{}", MCP_CONFIG);
 }
 
 fn print_codex() {
     println!("# Add the following to AGENTS.md in your project root:\n");
     println!("{}", UNIVERSAL_INSTRUCTIONS);
+    println!("{}", MCP_CONFIG);
 }
 
 fn print_gemini() {
     println!("# Add the following to .gemini/style-guide.md in your project root:\n");
     println!("{}", UNIVERSAL_INSTRUCTIONS);
+    println!("{}", MCP_CONFIG);
 }
 
 fn print_aider() {
@@ -101,6 +130,7 @@ fn print_aider() {
     println!("read: CONVENTIONS.md\n");
     println!("# Then create CONVENTIONS.md with:\n");
     println!("{}", UNIVERSAL_INSTRUCTIONS);
+    println!("{}", MCP_CONFIG);
 }
 
 fn print_neovim() {

@@ -5,6 +5,7 @@ mod error;
 mod fmt_cmd;
 mod formatter;
 mod language;
+mod mcp_server;
 mod output;
 mod parinfer_cmd;
 mod parser;
@@ -16,7 +17,28 @@ use clap::Parser;
 
 fn main() {
     let cli = cli::Cli::parse();
-    let result = match cli.command {
+
+    if cli.mcp {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("Failed to create tokio runtime");
+
+        rt.block_on(async {
+            if let Err(e) = mcp_server::run_mcp_server().await {
+                eprintln!("sexp-edit: MCP server error: {}", e);
+                std::process::exit(1);
+            }
+        });
+        return;
+    }
+
+    let Some(command) = cli.command else {
+        eprintln!("sexp-edit: no command provided. Run with --help for usage.");
+        std::process::exit(1);
+    };
+
+    let result = match command {
         cli::Command::Parinfer(ref args) => parinfer_cmd::run(args),
         cli::Command::Validate(ref args) => validate_cmd::run(args),
         cli::Command::Fmt(ref args) => fmt_cmd::run(args),

@@ -642,5 +642,157 @@ fn help_shows_all_subcommands() {
         .stdout(predicates::str::contains("fmt"))
         .stdout(predicates::str::contains("tree"))
         .stdout(predicates::str::contains("check"))
-        .stdout(predicates::str::contains("setup"));
+        .stdout(predicates::str::contains("setup"))
+        .stdout(predicates::str::contains("--mcp"));
+}
+
+// =========================================================================
+// MCP server
+// =========================================================================
+
+fn mcp_call(messages: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let bin = assert_cmd::cargo::cargo_bin("sexp-edit");
+    let mut child = Command::new(bin)
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(messages.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn init_then(request: &str) -> String {
+    let messages = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        request
+    );
+    let output = mcp_call(&messages);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Return the last JSON line (the response to our request)
+    stdout.lines().last().unwrap_or("").to_string()
+}
+
+#[test]
+fn mcp_initialize() {
+    let output = mcp_call(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert!(json["result"]["capabilities"]["tools"].is_object());
+}
+
+#[test]
+fn mcp_tools_list() {
+    let response = init_then(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let tools = json["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"sexp_write"));
+    assert!(names.contains(&"sexp_validate"));
+}
+
+#[test]
+fn mcp_validate_valid() {
+    let response = init_then(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sexp_validate","arguments":{"text":"(defn foo [x] (+ x 1))"}}}"#,
+    );
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let content = &json["result"]["structuredContent"];
+    assert_eq!(content["valid"], true);
+    assert_eq!(content["form_count"], 1);
+}
+
+#[test]
+fn mcp_validate_invalid() {
+    let response = init_then(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sexp_validate","arguments":{"text":"(defn foo [x] (+ x 1)"}}}"#,
+    );
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let content = &json["result"]["structuredContent"];
+    assert_eq!(content["valid"], false);
+    assert!(content["diagnostics"].as_array().unwrap().len() > 0);
+}
+
+#[test]
+fn mcp_write_with_parinfer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    let request = format!(
+        r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"sexp_write","arguments":{{"path":"{}","text":"(defn foo\n  (bar baz"}}}}}}"#,
+        path.display()
+    );
+    let response = init_then(&request);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let content = &json["result"]["structuredContent"];
+    assert_eq!(content["success"], true);
+    assert_eq!(content["changed"], true);
+    assert!(content["correction_count"].as_u64().unwrap() > 0);
+
+    // Verify file was written
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains("(defn foo"));
+    // Should have balanced parens
+    let open: usize = written.matches('(').count();
+    let close: usize = written.matches(')').count();
+    assert_eq!(open, close);
+}
+
+#[test]
+fn mcp_setup_claude_code_includes_mcp_config() {
+    sexp_edit()
+        .args(["setup", "claude-code"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("mcpServers"))
+        .stdout(predicates::str::contains("--mcp"));
+}
+
+#[test]
+fn mcp_setup_cursor_includes_mcp_config() {
+    sexp_edit()
+        .args(["setup", "cursor"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("mcpServers"));
+}
+
+#[test]
+fn mcp_setup_codex_includes_mcp_config() {
+    sexp_edit()
+        .args(["setup", "codex"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("mcpServers"));
+}
+
+#[test]
+fn mcp_setup_gemini_includes_mcp_config() {
+    sexp_edit()
+        .args(["setup", "gemini"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("mcpServers"));
+}
+
+#[test]
+fn mcp_setup_aider_includes_mcp_config() {
+    sexp_edit()
+        .args(["setup", "aider"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("mcpServers"));
 }

@@ -42,8 +42,12 @@ use crate::language::Language;
         \n    sexp-edit setup git-hook --install"
 )]
 pub struct Cli {
+    /// Start as an MCP server (JSON-RPC over stdio)
+    #[arg(long, global = true)]
+    pub mcp: bool,
+
     #[command(subcommand)]
-    pub command: Command,
+    pub command: Option<Command>,
 }
 
 #[derive(Subcommand)]

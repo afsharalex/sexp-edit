@@ -189,13 +189,34 @@ sexp-edit setup git-hook --install    # write it to .git/hooks/pre-commit
 
 The LLM writes Lisp code with correct indentation but possibly wrong parentheses. `sexp-edit parinfer --mode indent` reads that indentation and infers what the closing delimiters should be. The file on disk always ends up with balanced, correct s-expressions.
 
-This is Phase A (stateless CLI). Phase B will add an MCP server with tree-based structural editing -- Paredit-like operations (wrap, splice, slurp, barf) addressed by node ID -- for when you need surgical precision.
+## MCP server
+
+sexp-edit also runs as an MCP server for direct integration with LLM coding tools. Start it with:
+
+```bash
+sexp-edit --mcp
+```
+
+This exposes `sexp_write` (write files with Parinfer correction) and `sexp_validate` (parse and check files) as MCP tools over JSON-RPC on stdio. Configure it in your MCP client:
+
+```json
+{
+  "mcpServers": {
+    "sexp-edit": {
+      "command": "sexp-edit",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Tree-based structural editing operations (Paredit-like wrap, splice, slurp, barf addressed by node ID) are coming next.
 
 ## Development
 
 ```bash
 cargo build
-cargo test           # 96 tests
+cargo test           # 102 tests
 make all             # fmt + clippy + test + build
 ```
 
