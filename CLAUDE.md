@@ -47,11 +47,12 @@ make all          # fmt + clippy + test + build
 
 ## CLI subcommands (Phase A)
 
-- `sexp-edit parinfer` - Parinfer filter (stdin->stdout or in-place)
+- `sexp-edit parinfer` - Fix parens via Parinfer (stdin->stdout or in-place)
 - `sexp-edit validate` - Parse and report diagnostics
 - `sexp-edit fmt` - Format with idiomatic Lisp indentation
 - `sexp-edit tree` - Dump annotated parse tree
 - `sexp-edit check` - Combined validate + format check for CI
+- `sexp-edit setup <tool>` - Generate integration config (claude-code, cursor, codex, gemini, aider, git-hook)
 
 ## Exit codes
 
@@ -71,6 +72,6 @@ Clojure (`.clj`, `.cljs`, `.cljc`, `.edn`), Common Lisp (`.lisp`, `.lsp`, `.cl`,
 
 ## Development focus
 
-Phase A (CLI) is implemented (A.0 + A.1 complete). Next up:
-- **A.2** - Integration polish: finalize SKILL.md, git hooks, editor plugins, distribution
+Phase A (CLI) is implemented (A.0 + A.1 + A.2 complete). Next up:
+- **A.3** (optional) - Ambiguity detection and warnings
 - **Phase B** - MCP server with tree-sitter and structural editing

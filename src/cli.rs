@@ -8,7 +8,38 @@ use crate::language::Language;
 #[command(
     name = "sexp-edit",
     version,
-    about = "Structure-aware s-expression editing"
+    about = "Structure-aware s-expression editing for Lisp family languages",
+    long_about = "Structure-aware s-expression editing for Lisp family languages.\n\n\
+        Fixes parentheses using Parinfer (infer delimiters from indentation),\n\
+        validates, formats, and inspects s-expression source code.\n\n\
+        Supports: Clojure, Common Lisp, Scheme, Emacs Lisp, Racket, Fennel.",
+    after_help = "EXAMPLES:\n\
+        \n  Fix parens in a file:\
+        \n    sexp-edit parinfer --mode indent -i src/core.clj\
+        \n\
+        \n  Pipe through stdin:\
+        \n    cat broken.clj | sexp-edit parinfer --mode indent > fixed.clj\
+        \n\
+        \n  Validate a file:\
+        \n    sexp-edit validate src/core.clj\
+        \n\
+        \n  Format in place:\
+        \n    sexp-edit fmt src/core.clj\
+        \n\
+        \n  CI check (validate + format):\
+        \n    sexp-edit check src/**/*.clj\
+        \n\
+        \n  Inspect the parse tree:\
+        \n    sexp-edit tree --node-ids src/core.clj\
+        \n\
+        \n  Set up for your LLM tool or editor:\
+        \n    sexp-edit setup claude-code\
+        \n    sexp-edit setup cursor\
+        \n    sexp-edit setup codex\
+        \n    sexp-edit setup neovim\
+        \n    sexp-edit setup emacs\
+        \n    sexp-edit setup vscode\
+        \n    sexp-edit setup git-hook --install"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -17,20 +48,23 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Run Parinfer on s-expression source code
+    /// Fix parentheses using Parinfer (infer delimiters from indentation)
     Parinfer(ParinferArgs),
 
-    /// Parse and validate s-expression files
+    /// Parse and validate s-expression files without modifying them
     Validate(ValidateArgs),
 
-    /// Format s-expression files with idiomatic indentation
+    /// Format s-expression files with idiomatic Lisp indentation
     Fmt(FmtArgs),
 
-    /// Parse and dump the annotated tree
+    /// Parse and dump the annotated s-expression tree
     Tree(TreeArgs),
 
-    /// Combined validate + format check for CI
+    /// Validate + format check for CI pipelines (exit 1 on issues)
     Check(CheckArgs),
+
+    /// Generate integration config for LLM tools and git hooks
+    Setup(SetupArgs),
 }
 
 #[derive(clap::Args)]
@@ -146,6 +180,16 @@ pub struct CheckArgs {
     /// Path to .sexp-edit.json config file
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
+}
+
+#[derive(clap::Args)]
+pub struct SetupArgs {
+    /// Target: claude-code, cursor, codex, gemini, aider, neovim, emacs, vscode, git-hook
+    pub target: String,
+
+    /// Install directly (only for git-hook: writes .git/hooks/pre-commit)
+    #[arg(long)]
+    pub install: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy)]

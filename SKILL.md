@@ -4,26 +4,26 @@
 Use sexp-edit whenever you write or edit files with these extensions:
 .clj, .cljs, .cljc, .edn, .lisp, .lsp, .cl, .el, .scm, .ss, .rkt, .fnl
 
-## Writing New Files
-After writing any s-expression file with `write_file` or `create_file`,
-ALWAYS run parinfer to fix parentheses:
+## Writing or Editing S-Expression Files
+After writing or editing any s-expression file, ALWAYS run parinfer
+to fix parentheses:
 
     sexp-edit parinfer --mode indent -i <filepath>
 
-## Editing Existing Files
-After any `str_replace` edit to an s-expression file, run:
+## If Parinfer Reports an Error
+Inspect the tree to understand the structure, then retry your edit:
 
-    sexp-edit parinfer --mode indent -i <filepath>
-
-If parinfer reports an unrecoverable error, re-read the file and retry
-your edit with corrected indentation.
+    sexp-edit tree <filepath>
 
 ## Validating
-After editing, confirm the result with:
+Confirm the file parses correctly:
 
-    sexp-edit parinfer --mode indent --fail-on-change <filepath>
+    sexp-edit validate <filepath>
 
-Exit code 0 means the file is clean.
+## Formatting
+Format with idiomatic Lisp indentation:
+
+    sexp-edit fmt <filepath>
 
 ## Key Principle
 Focus on correct INDENTATION when writing s-expressions. Closing

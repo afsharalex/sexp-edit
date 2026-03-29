@@ -8,6 +8,7 @@ mod language;
 mod output;
 mod parinfer_cmd;
 mod parser;
+mod setup_cmd;
 mod tree_cmd;
 mod validate_cmd;
 
@@ -21,6 +22,7 @@ fn main() {
         cli::Command::Fmt(ref args) => fmt_cmd::run(args),
         cli::Command::Tree(ref args) => tree_cmd::run(args),
         cli::Command::Check(ref args) => check_cmd::run(args),
+        cli::Command::Setup(ref args) => setup_cmd::run(args),
     };
 
     match result {

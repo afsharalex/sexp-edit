@@ -490,3 +490,157 @@ fn check_multiple_files() {
         .assert()
         .success();
 }
+
+// =========================================================================
+// setup subcommand
+// =========================================================================
+
+#[test]
+fn setup_claude_code() {
+    sexp_edit()
+        .args(["setup", "claude-code"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("sexp-edit parinfer"))
+        .stdout(predicates::str::contains("CLAUDE.md"));
+}
+
+#[test]
+fn setup_cursor() {
+    sexp_edit()
+        .args(["setup", "cursor"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(".cursorrules"))
+        .stdout(predicates::str::contains("sexp-edit parinfer"));
+}
+
+#[test]
+fn setup_codex() {
+    sexp_edit()
+        .args(["setup", "codex"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("AGENTS.md"))
+        .stdout(predicates::str::contains("sexp-edit"));
+}
+
+#[test]
+fn setup_gemini() {
+    sexp_edit()
+        .args(["setup", "gemini"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(".gemini"))
+        .stdout(predicates::str::contains("sexp-edit"));
+}
+
+#[test]
+fn setup_aider() {
+    sexp_edit()
+        .args(["setup", "aider"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("CONVENTIONS.md"))
+        .stdout(predicates::str::contains("sexp-edit"));
+}
+
+#[test]
+fn setup_git_hook_prints() {
+    sexp_edit()
+        .args(["setup", "git-hook"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("#!/bin/sh"))
+        .stdout(predicates::str::contains("sexp-edit check"))
+        .stdout(predicates::str::contains("--install"));
+}
+
+#[test]
+fn setup_git_hook_installs() {
+    let dir = tempfile::tempdir().unwrap();
+    let hooks_dir = dir.path().join(".git/hooks");
+    fs::create_dir_all(&hooks_dir).unwrap();
+
+    sexp_edit()
+        .args(["setup", "git-hook", "--install"])
+        .current_dir(dir.path())
+        .assert()
+        .success();
+
+    let hook = hooks_dir.join("pre-commit");
+    assert!(hook.exists());
+    let content = fs::read_to_string(&hook).unwrap();
+    assert!(content.contains("sexp-edit check"));
+}
+
+#[test]
+fn setup_neovim() {
+    sexp_edit()
+        .args(["setup", "neovim"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("BufWritePost"))
+        .stdout(predicates::str::contains("formatprg"));
+}
+
+#[test]
+fn setup_nvim_alias() {
+    sexp_edit()
+        .args(["setup", "nvim"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("BufWritePost"));
+}
+
+#[test]
+fn setup_emacs() {
+    sexp_edit()
+        .args(["setup", "emacs"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("after-save-hook"))
+        .stdout(predicates::str::contains("sexp-edit-fmt"));
+}
+
+#[test]
+fn setup_vscode() {
+    sexp_edit()
+        .args(["setup", "vscode"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("runonsave"))
+        .stdout(predicates::str::contains("tasks.json"));
+}
+
+#[test]
+fn setup_unknown_target() {
+    sexp_edit().args(["setup", "foobar"]).assert().failure();
+}
+
+// =========================================================================
+// help text
+// =========================================================================
+
+#[test]
+fn help_shows_examples() {
+    sexp_edit()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("EXAMPLES"));
+}
+
+#[test]
+fn help_shows_all_subcommands() {
+    sexp_edit()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("parinfer"))
+        .stdout(predicates::str::contains("validate"))
+        .stdout(predicates::str::contains("fmt"))
+        .stdout(predicates::str::contains("tree"))
+        .stdout(predicates::str::contains("check"))
+        .stdout(predicates::str::contains("setup"));
+}
