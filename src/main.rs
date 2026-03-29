@@ -2,6 +2,7 @@ mod check_cmd;
 mod cli;
 mod config;
 mod error;
+mod file_state;
 mod fmt_cmd;
 mod formatter;
 mod language;

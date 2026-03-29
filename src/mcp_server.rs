@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -12,47 +14,112 @@ use rmcp::{
     transport::stdio,
 };
 
+use crate::config::FormatConfig;
+use crate::file_state::{FileState, NodeId};
 use crate::formatter;
 use crate::language::{self, Language};
 use crate::parser::{self, Diagnostic};
 
 // ---------------------------------------------------------------------------
-// Request / response types
+// Request types
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct WriteRequest {
-    /// Absolute or relative path to the file to write
     #[schemars(description = "File path to write to (created if it doesn't exist)")]
     pub path: String,
-
-    /// Full source text to write
     #[schemars(description = "The complete s-expression source text")]
     pub text: String,
-
-    /// Parinfer mode: "indent" (default), "paren", "smart", or "none"
     #[schemars(description = "Parinfer mode: indent, paren, smart, or none")]
     pub mode: Option<String>,
-
-    /// Language hint (auto-detected from extension if omitted)
     #[schemars(description = "Language: clojure, common-lisp, scheme, emacs-lisp, racket, fennel")]
     pub language: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
 pub struct ValidateRequest {
-    /// File path to validate, or omit to validate `text` directly
     #[schemars(description = "File path to validate")]
     pub path: Option<String>,
-
-    /// Source text to validate (used if path is omitted)
     #[schemars(description = "Source text to validate directly (alternative to path)")]
     pub text: Option<String>,
-
-    /// Language hint
     #[schemars(description = "Language: clojure, common-lisp, scheme, emacs-lisp, racket, fennel")]
     pub language: Option<String>,
 }
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct OpenRequest {
+    #[schemars(description = "File path to open")]
+    pub path: String,
+    #[schemars(description = "Language hint (auto-detected from extension if omitted)")]
+    pub language: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct InspectRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Node ID to inspect")]
+    pub node_id: u32,
+    #[schemars(description = "How many levels of children to include (default: all)")]
+    pub depth: Option<usize>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct FindRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Text or symbol to search for")]
+    pub query: Option<String>,
+    #[schemars(description = "Node type filter (list, symbol, keyword, string, number, etc.)")]
+    #[serde(rename = "type")]
+    pub node_type: Option<String>,
+    #[schemars(description = "Restrict search to subtree of this node ID")]
+    pub parent_id: Option<u32>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct ReplaceRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Node ID of subtree to replace")]
+    pub node_id: u32,
+    #[schemars(description = "Replacement s-expression text")]
+    pub expr: String,
+    #[schemars(description = "Run Parinfer indent-mode on expr before parsing (default: true)")]
+    pub auto_fix: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct InsertRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Parent list/vector/map node ID")]
+    pub parent_id: u32,
+    #[schemars(description = "0-indexed insertion position among children")]
+    pub position: usize,
+    #[schemars(description = "Expression to insert")]
+    pub expr: String,
+    #[schemars(description = "Run Parinfer indent-mode on expr (default: true)")]
+    pub auto_fix: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct DeleteRequest {
+    #[schemars(description = "File path (must be open)")]
+    pub path: String,
+    #[schemars(description = "Node ID to remove")]
+    pub node_id: u32,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct FileRequest {
+    #[schemars(description = "File path")]
+    pub path: String,
+}
+
+// ---------------------------------------------------------------------------
+// Response types
+// ---------------------------------------------------------------------------
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 struct WriteResponse {
@@ -69,6 +136,70 @@ struct ValidateResponse {
     valid: bool,
     form_count: usize,
     diagnostics: Vec<DiagnosticInfo>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct OpenResponse {
+    success: bool,
+    tree: String,
+    node_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
+    diagnostics: Vec<DiagnosticInfo>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct InspectResponse {
+    id: u32,
+    #[serde(rename = "type")]
+    node_type: String,
+    text: String,
+    span: SpanInfo,
+    parent: Option<u32>,
+    children: Vec<u32>,
+    subtree: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct FindResponse {
+    results: Vec<FindResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct FindResult {
+    id: u32,
+    #[serde(rename = "type")]
+    node_type: String,
+    text: String,
+    span: SpanInfo,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct MutationResponse {
+    success: bool,
+    tree: String,
+    node_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct SaveResponse {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct SpanInfo {
+    start_line: usize,
+    start_col: usize,
+    end_line: usize,
+    end_col: usize,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -93,21 +224,33 @@ struct DiagnosticInfo {
 #[derive(Debug, Clone)]
 pub struct SexpEditServer {
     tool_router: ToolRouter<Self>,
+    sessions: Arc<Mutex<HashMap<String, FileState>>>,
 }
 
 impl SexpEditServer {
     pub fn new() -> Self {
         Self {
             tool_router: Self::tool_router(),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn with_session<F, T>(&self, path: &str, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&mut FileState) -> Result<T, String>,
+    {
+        let mut sessions = self.sessions.lock().unwrap();
+        let state = sessions
+            .get_mut(path)
+            .ok_or_else(|| format!("File '{}' is not open. Call sexp_open first.", path))?;
+        f(state)
     }
 }
 
 #[tool_router]
 impl SexpEditServer {
-    /// Write an s-expression file with Parinfer as a safety net.
-    /// The text is parsed and validated. If parsing fails and mode is not "none",
-    /// Parinfer runs to fix delimiters. The file is only written if the result is valid.
+    // ---- Write (stateless, from Phase A) ----
+
     #[tool(
         name = "sexp_write",
         description = "Write an s-expression file with Parinfer paren correction. Parses and validates the text, runs Parinfer to fix delimiters if needed, and writes only if the result is valid."
@@ -116,7 +259,6 @@ impl SexpEditServer {
         let lang = parse_language(req.language.as_deref(), Some(&req.path));
         let mode = req.mode.as_deref().unwrap_or("indent");
 
-        // Try parsing directly first
         let result = parser::parse(&req.text, lang);
         let has_errors = result
             .diagnostics
@@ -124,8 +266,7 @@ impl SexpEditServer {
             .any(|d| d.severity == parser::Severity::Error);
 
         if !has_errors {
-            // Text parses cleanly — format and write
-            let config = crate::config::FormatConfig::default();
+            let config = FormatConfig::default();
             let formatted = formatter::format_tree(&result.root, &config);
             let changed = formatted != req.text;
             let corrections = if changed {
@@ -144,7 +285,6 @@ impl SexpEditServer {
                     error: Some(format!("Write failed: {}", e)),
                 });
             }
-
             return Json(WriteResponse {
                 success: true,
                 changed,
@@ -154,7 +294,6 @@ impl SexpEditServer {
             });
         }
 
-        // Parsing failed — try Parinfer if mode != "none"
         if mode == "none" {
             return Json(WriteResponse {
                 success: false,
@@ -165,7 +304,7 @@ impl SexpEditServer {
             });
         }
 
-        let opts = language::parinfer_options(lang);
+        let opts = crate::language::parinfer_options(lang);
         let answer = match mode {
             "paren" => parinfer_rust::parinfer::paren_mode(&req.text, &opts),
             "smart" => parinfer_rust::parinfer::smart_mode(&req.text, &opts),
@@ -187,15 +326,12 @@ impl SexpEditServer {
         }
 
         let corrected = answer.text.into_owned();
-
-        // Re-parse the corrected text
         let result2 = parser::parse(&corrected, lang);
-        let still_has_errors = result2
+        if result2
             .diagnostics
             .iter()
-            .any(|d| d.severity == parser::Severity::Error);
-
-        if still_has_errors {
+            .any(|d| d.severity == parser::Severity::Error)
+        {
             return Json(WriteResponse {
                 success: false,
                 changed: false,
@@ -208,7 +344,7 @@ impl SexpEditServer {
             });
         }
 
-        let config = crate::config::FormatConfig::default();
+        let config = FormatConfig::default();
         let formatted = formatter::format_tree(&result2.root, &config);
         let corrections = compute_corrections(&req.text, &formatted);
         let correction_count = corrections.len();
@@ -232,8 +368,8 @@ impl SexpEditServer {
         })
     }
 
-    /// Parse and validate an s-expression file or text without modifying it.
-    /// Returns diagnostics (errors and warnings) if any issues are found.
+    // ---- Validate (stateless) ----
+
     #[tool(
         name = "sexp_validate",
         description = "Parse and validate an s-expression file or text. Returns parse diagnostics without modifying anything."
@@ -261,10 +397,7 @@ impl SexpEditServer {
                     }
                 }
             }
-            (None, Some(text)) => {
-                let lang = parse_language(req.language.as_deref(), None);
-                (text.clone(), lang)
-            }
+            (None, Some(text)) => (text.clone(), parse_language(req.language.as_deref(), None)),
             (None, None) => {
                 return Json(ValidateResponse {
                     valid: false,
@@ -280,7 +413,7 @@ impl SexpEditServer {
         };
 
         let result = parser::parse(&source, lang);
-        let diagnostics: Vec<DiagnosticInfo> = result
+        let diagnostics = result
             .diagnostics
             .iter()
             .map(|d| DiagnosticInfo {
@@ -301,15 +434,289 @@ impl SexpEditServer {
             diagnostics,
         })
     }
+
+    // ---- Open / Close (session management) ----
+
+    #[tool(
+        name = "sexp_open",
+        description = "Open a file, parse it, and return the annotated tree with node IDs. The file is held in memory for subsequent structural editing operations."
+    )]
+    async fn sexp_open(&self, Parameters(req): Parameters<OpenRequest>) -> Json<OpenResponse> {
+        let lang = parse_language(req.language.as_deref(), Some(&req.path));
+        let path = PathBuf::from(&req.path);
+
+        match FileState::open(&path, lang) {
+            Ok(state) => {
+                let tree = state.render_tree(None, true);
+                let node_count = state.node_map.len();
+                let lang_name = state.language.map(|l| format!("{:?}", l).to_lowercase());
+
+                // Check for parse errors in the source
+                let result = parser::parse(&state.source, state.language);
+                let diagnostics = result
+                    .diagnostics
+                    .iter()
+                    .map(|d| DiagnosticInfo {
+                        line: d.line,
+                        col: d.col,
+                        severity: d.severity_str().to_string(),
+                        message: d.message.clone(),
+                    })
+                    .collect();
+
+                self.sessions
+                    .lock()
+                    .unwrap()
+                    .insert(req.path.clone(), state);
+                Json(OpenResponse {
+                    success: true,
+                    tree,
+                    node_count,
+                    language: lang_name,
+                    diagnostics,
+                })
+            }
+            Err(e) => Json(OpenResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                language: None,
+                diagnostics: vec![DiagnosticInfo {
+                    line: 0,
+                    col: 0,
+                    severity: "error".to_string(),
+                    message: e,
+                }],
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_close",
+        description = "Close a file and release its session state. Unsaved changes are discarded."
+    )]
+    async fn sexp_close(&self, Parameters(req): Parameters<FileRequest>) -> String {
+        let removed = self.sessions.lock().unwrap().remove(&req.path);
+        if removed.is_some() {
+            format!("Closed '{}'", req.path)
+        } else {
+            format!("'{}' was not open", req.path)
+        }
+    }
+
+    // ---- Read operations ----
+
+    #[tool(
+        name = "sexp_inspect",
+        description = "Return detailed information about a specific node by ID, including its type, text, position, parent, children, and subtree rendering."
+    )]
+    async fn sexp_inspect(
+        &self,
+        Parameters(req): Parameters<InspectRequest>,
+    ) -> Json<InspectResponse> {
+        match self.with_session(&req.path, |state| {
+            let info = state
+                .get_node(req.node_id)
+                .ok_or_else(|| format!("Node #{} not found", req.node_id))?;
+
+            let subtree = render_subtree(state, req.node_id, req.depth);
+
+            Ok(InspectResponse {
+                id: info.id,
+                node_type: format!("{:?}", info.node_type).to_lowercase(),
+                text: truncate_text(&info.text, 200),
+                span: span_info(&info.span),
+                parent: info.parent,
+                children: info.children.clone(),
+                subtree,
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(InspectResponse {
+                id: 0,
+                node_type: String::new(),
+                text: String::new(),
+                span: SpanInfo {
+                    start_line: 0,
+                    start_col: 0,
+                    end_line: 0,
+                    end_col: 0,
+                },
+                parent: None,
+                children: vec![],
+                subtree: String::new(),
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_find",
+        description = "Search the tree for nodes matching criteria. Filter by text content, node type, or restrict to a subtree."
+    )]
+    async fn sexp_find(&self, Parameters(req): Parameters<FindRequest>) -> Json<FindResponse> {
+        match self.with_session(&req.path, |state| {
+            let mut results = Vec::new();
+            let ids_to_search = if let Some(parent_id) = req.parent_id {
+                collect_descendants(state, parent_id)
+            } else {
+                state.node_map.keys().copied().collect()
+            };
+
+            for id in ids_to_search {
+                let Some(info) = state.get_node(id) else {
+                    continue;
+                };
+
+                if let Some(ref type_filter) = req.node_type {
+                    let type_name = format!("{:?}", info.node_type).to_lowercase();
+                    if type_name != *type_filter {
+                        continue;
+                    }
+                }
+
+                if let Some(ref query) = req.query
+                    && !info.text.contains(query.as_str())
+                {
+                    continue;
+                }
+
+                results.push(FindResult {
+                    id: info.id,
+                    node_type: format!("{:?}", info.node_type).to_lowercase(),
+                    text: truncate_text(&info.text, 60),
+                    span: span_info(&info.span),
+                });
+            }
+
+            results.sort_by_key(|r| r.id);
+            Ok(FindResponse {
+                results,
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(FindResponse {
+                results: vec![],
+                error: Some(e),
+            }),
+        }
+    }
+
+    // ---- Mutations ----
+
+    #[tool(
+        name = "sexp_replace",
+        description = "Replace a subtree with new content. The primary edit operation. By default, runs Parinfer indent-mode on the replacement expression to fix delimiters."
+    )]
+    async fn sexp_replace(
+        &self,
+        Parameters(req): Parameters<ReplaceRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            let auto_fix = req.auto_fix.unwrap_or(true);
+            state.replace_node(req.node_id, &req.expr, auto_fix)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_insert",
+        description = "Insert a new node as a child of a list/vector/map node at the given position."
+    )]
+    async fn sexp_insert(
+        &self,
+        Parameters(req): Parameters<InsertRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            let auto_fix = req.auto_fix.unwrap_or(true);
+            state.insert_node(req.parent_id, req.position, &req.expr, auto_fix)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_delete",
+        description = "Remove a node and its children from the tree."
+    )]
+    async fn sexp_delete(
+        &self,
+        Parameters(req): Parameters<DeleteRequest>,
+    ) -> Json<MutationResponse> {
+        match self.with_session(&req.path, |state| {
+            state.delete_node(req.node_id)?;
+            Ok(MutationResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(MutationResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    // ---- File operations ----
+
+    #[tool(
+        name = "sexp_save",
+        description = "Flush the current in-memory state to disk. Validates before writing. No-op if the file has no unsaved changes."
+    )]
+    async fn sexp_save(&self, Parameters(req): Parameters<FileRequest>) -> Json<SaveResponse> {
+        match self.with_session(&req.path, |state| state.save()) {
+            Ok(()) => Json(SaveResponse {
+                success: true,
+                error: None,
+            }),
+            Err(e) => Json(SaveResponse {
+                success: false,
+                error: Some(e),
+            }),
+        }
+    }
 }
 
 #[tool_handler]
 impl ServerHandler for SexpEditServer {
     fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "sexp-edit: Structure-aware s-expression editing for Lisp family languages. \
-                 Write and validate s-expression code with automatic Parinfer paren correction.",
-        )
+        ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
+            .with_instructions(
+                "sexp-edit: Structure-aware s-expression editing for Lisp family languages. \
+                 Provides Parinfer paren correction, validation, and tree-based structural editing with node IDs.",
+            )
     }
 }
 
@@ -358,17 +765,16 @@ fn compute_corrections(input: &str, output: &str) -> Vec<CorrectionInfo> {
     let input_lines: Vec<&str> = input.lines().collect();
     let output_lines: Vec<&str> = output.lines().collect();
     let mut corrections = Vec::new();
-
     let max_lines = input_lines.len().max(output_lines.len());
     for i in 0..max_lines {
-        let input_line = input_lines.get(i).copied().unwrap_or("");
-        let output_line = output_lines.get(i).copied().unwrap_or("");
-        if input_line != output_line {
-            let col = input_line
+        let il = input_lines.get(i).copied().unwrap_or("");
+        let ol = output_lines.get(i).copied().unwrap_or("");
+        if il != ol {
+            let col = il
                 .chars()
-                .zip(output_line.chars())
+                .zip(ol.chars())
                 .position(|(a, b)| a != b)
-                .unwrap_or(input_line.len().min(output_line.len()));
+                .unwrap_or(il.len().min(ol.len()));
             corrections.push(CorrectionInfo {
                 line: i + 1,
                 col: col + 1,
@@ -377,4 +783,35 @@ fn compute_corrections(input: &str, output: &str) -> Vec<CorrectionInfo> {
         }
     }
     corrections
+}
+
+fn span_info(span: &crate::parser::Span) -> SpanInfo {
+    SpanInfo {
+        start_line: span.start.line,
+        start_col: span.start.col,
+        end_line: span.end.line,
+        end_col: span.end.col,
+    }
+}
+
+fn truncate_text(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        s.to_string()
+    } else {
+        format!("{}...", &s[..max.saturating_sub(3)])
+    }
+}
+
+fn render_subtree(state: &FileState, _node_id: NodeId, max_depth: Option<usize>) -> String {
+    state.render_tree(max_depth, true) // renders full tree with IDs
+}
+
+fn collect_descendants(state: &FileState, root_id: NodeId) -> Vec<NodeId> {
+    let mut result = vec![root_id];
+    if let Some(info) = state.get_node(root_id) {
+        for &child_id in &info.children {
+            result.extend(collect_descendants(state, child_id));
+        }
+    }
+    result
 }

@@ -59,8 +59,19 @@ make all          # fmt + clippy + test + build
 
 ## MCP tools
 
+**Stateless:**
 - `sexp_write` - Write an s-expression file with Parinfer paren correction
 - `sexp_validate` - Parse and validate s-expression text or files
+
+**Structural editing (requires sexp_open first):**
+- `sexp_open` - Open a file, parse it, return annotated tree with node IDs
+- `sexp_inspect` - Detailed info about a node by ID (type, text, span, children)
+- `sexp_find` - Search tree by text content, node type, or subtree
+- `sexp_replace` - Replace a subtree with new content (auto Parinfer fix)
+- `sexp_insert` - Insert a new node as child of a list at a position
+- `sexp_delete` - Remove a node and its children
+- `sexp_save` - Flush in-memory state to disk (validates first)
+- `sexp_close` - Release file session state
 
 ## Exit codes
 
@@ -79,7 +90,7 @@ Clojure (`.clj`, `.cljs`, `.cljc`, `.edn`), Common Lisp (`.lisp`, `.lsp`, `.cl`,
 
 ## What's next
 
-- Tree-sitter integration for structural editing (node IDs, sexp_open/inspect/find/replace/insert/delete)
 - Paredit operations (wrap, splice, slurp, barf, raise, transpose)
+- Tree-sitter integration for incremental parsing and language-specific node types
 - Multi-language tree-sitter grammars
 - Macro/special form indentation rules

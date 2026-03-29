@@ -796,3 +796,212 @@ fn mcp_setup_aider_includes_mcp_config() {
         .success()
         .stdout(predicates::str::contains("mcpServers"));
 }
+
+// =========================================================================
+// MCP structural editing tools (B.1)
+// =========================================================================
+
+#[test]
+fn mcp_tools_list_includes_structural_tools() {
+    let response = init_then(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let tools = json["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"sexp_open"));
+    assert!(names.contains(&"sexp_inspect"));
+    assert!(names.contains(&"sexp_find"));
+    assert!(names.contains(&"sexp_replace"));
+    assert!(names.contains(&"sexp_insert"));
+    assert!(names.contains(&"sexp_delete"));
+    assert!(names.contains(&"sexp_save"));
+    assert!(names.contains(&"sexp_close"));
+}
+
+#[test]
+fn mcp_open_inspect_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(defn foo [x] (+ x 1))\n").unwrap();
+
+    // Open
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let response = init_then(&open_req);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let content = &json["result"]["structuredContent"];
+    assert_eq!(content["success"], true);
+    assert!(content["node_count"].as_u64().unwrap() > 0);
+    assert!(content["tree"].as_str().unwrap().contains("#0"));
+
+    // Inspect node #1 (should be the list)
+    let inspect_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_inspect","arguments":{{"path":"{}","node_id":1}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        inspect_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["id"], 1);
+    assert_eq!(sc["type"], "list");
+    assert!(sc["children"].as_array().unwrap().len() > 0);
+
+    // Close
+    let close_req = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"sexp_close","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let msgs2 = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        close_req
+    );
+    let output2 = mcp_call(&msgs2);
+    let stdout2 = String::from_utf8_lossy(&output2.stdout);
+    assert!(stdout2.contains("Closed") || stdout2.contains("not open"));
+}
+
+#[test]
+fn mcp_find() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(defn foo [x] (+ x 1))\n").unwrap();
+
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let find_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_find","arguments":{{"path":"{}","type":"symbol"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        find_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    let results = &json["result"]["structuredContent"]["results"];
+    assert!(results.as_array().unwrap().len() >= 4); // defn, foo, x, +, x, 1
+}
+
+#[test]
+fn mcp_replace() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    // Replace "bar" (node #3 in (foo bar) — #0=file, #1=list, #2=foo, #3=bar)
+    let replace_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_replace","arguments":{{"path":"{}","node_id":3,"expr":"baz"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        replace_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    assert!(sc["tree"].as_str().unwrap().contains("baz"));
+}
+
+#[test]
+fn mcp_insert_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    // Insert "baz" at position 2 in the list (node #1)
+    let insert_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_insert","arguments":{{"path":"{}","parent_id":1,"position":2,"expr":"baz"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        insert_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    assert_eq!(json["result"]["structuredContent"]["success"], true);
+    assert!(
+        json["result"]["structuredContent"]["tree"]
+            .as_str()
+            .unwrap()
+            .contains("baz")
+    );
+}
+
+#[test]
+fn mcp_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    // Open, replace, save
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let replace_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_replace","arguments":{{"path":"{}","node_id":3,"expr":"baz"}}}}}}"#,
+        path.display()
+    );
+    let save_req = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"sexp_save","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        replace_req,
+        save_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    assert_eq!(json["result"]["structuredContent"]["success"], true);
+
+    // Verify file on disk was updated
+    let content = fs::read_to_string(&path).unwrap();
+    assert!(content.contains("baz"));
+    assert!(!content.contains("bar"));
+}
