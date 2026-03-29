@@ -12,6 +12,11 @@ pub enum AppError {
         line: usize,
         col: usize,
     },
+    ParseError {
+        message: String,
+        line: usize,
+        col: usize,
+    },
     IoError {
         path: Option<PathBuf>,
         source: std::io::Error,
@@ -23,6 +28,7 @@ impl AppError {
     pub fn exit_code(&self) -> i32 {
         match self {
             AppError::ParinferError { .. } => EXIT_PARSE_ERROR,
+            AppError::ParseError { .. } => EXIT_PARSE_ERROR,
             AppError::IoError { .. } => EXIT_IO_ERROR,
             AppError::InvalidArgs(_) => EXIT_IO_ERROR,
         }
@@ -39,6 +45,13 @@ impl fmt::Display for AppError {
                     line + 1,
                     col + 1,
                     message
+                )
+            }
+            AppError::ParseError { message, line, col } => {
+                write!(
+                    f,
+                    "parse error at line {}, column {}: {}",
+                    line, col, message
                 )
             }
             AppError::IoError {

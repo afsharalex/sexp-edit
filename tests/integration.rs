@@ -211,3 +211,282 @@ fn multiple_files_in_place() {
     assert_eq!(fs::read_to_string(&path1).unwrap(), "(foo\n  (bar))");
     assert_eq!(fs::read_to_string(&path2).unwrap(), "(baz\n  (qux))");
 }
+
+// =========================================================================
+// validate subcommand
+// =========================================================================
+
+#[test]
+fn validate_valid_stdin() {
+    sexp_edit()
+        .args(["validate"])
+        .write_stdin("(defn foo [x] (+ x 1))")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("OK"));
+}
+
+#[test]
+fn validate_invalid_stdin() {
+    sexp_edit()
+        .args(["validate"])
+        .write_stdin("(defn foo [x] (+ x 1)")
+        .assert()
+        .code(1)
+        .stdout(predicates::str::contains("Unmatched"));
+}
+
+#[test]
+fn validate_quiet_valid() {
+    sexp_edit()
+        .args(["validate", "--quiet"])
+        .write_stdin("(foo bar)")
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn validate_quiet_invalid() {
+    sexp_edit()
+        .args(["validate", "--quiet"])
+        .write_stdin("(foo bar")
+        .assert()
+        .code(1)
+        .stdout("");
+}
+
+#[test]
+fn validate_json_output() {
+    let output = sexp_edit()
+        .args(["validate", "--json"])
+        .write_stdin("(foo bar)")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["valid"], true);
+    assert!(json["form_count"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn validate_json_invalid() {
+    let output = sexp_edit()
+        .args(["validate", "--json"])
+        .write_stdin("(foo bar")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["valid"], false);
+    assert!(json["diagnostics"].as_array().unwrap().len() > 0);
+}
+
+#[test]
+fn validate_file() {
+    sexp_edit()
+        .args(["validate", "tests/fixtures/already_correct.clj"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("OK"));
+}
+
+// =========================================================================
+// fmt subcommand
+// =========================================================================
+
+#[test]
+fn fmt_stdin_stdout() {
+    sexp_edit()
+        .args(["fmt"])
+        .write_stdin("(  foo   bar  )")
+        .assert()
+        .success()
+        .stdout("(foo bar)\n");
+}
+
+#[test]
+fn fmt_file_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(  foo   bar  )").unwrap();
+
+    sexp_edit().arg("fmt").arg(&path).assert().success();
+
+    let result = fs::read_to_string(&path).unwrap();
+    assert_eq!(result, "(foo bar)\n");
+}
+
+#[test]
+fn fmt_stdout_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(  foo   bar  )").unwrap();
+
+    sexp_edit()
+        .args(["fmt", "--stdout"])
+        .arg(&path)
+        .assert()
+        .success()
+        .stdout("(foo bar)\n");
+
+    // File should be unchanged
+    assert_eq!(fs::read_to_string(&path).unwrap(), "(  foo   bar  )");
+}
+
+#[test]
+fn fmt_check_needs_formatting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(  foo   bar  )").unwrap();
+
+    sexp_edit()
+        .args(["fmt", "--check"])
+        .arg(&path)
+        .assert()
+        .code(1);
+
+    // File should be unchanged
+    assert_eq!(fs::read_to_string(&path).unwrap(), "(  foo   bar  )");
+}
+
+#[test]
+fn fmt_check_already_formatted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    // First format it
+    fs::write(&path, "(foo bar)").unwrap();
+    sexp_edit().arg("fmt").arg(&path).assert().success();
+
+    // Then check should pass
+    sexp_edit()
+        .args(["fmt", "--check"])
+        .arg(&path)
+        .assert()
+        .success();
+}
+
+#[test]
+fn fmt_custom_indent() {
+    sexp_edit()
+        .args(["fmt", "--indent", "4", "--max-width", "10"])
+        .write_stdin("(foo bar baz)")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("    "));
+}
+
+// =========================================================================
+// tree subcommand
+// =========================================================================
+
+#[test]
+fn tree_basic_output() {
+    sexp_edit()
+        .args(["tree"])
+        .write_stdin("(foo bar)")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("file"))
+        .stdout(predicates::str::contains("list"))
+        .stdout(predicates::str::contains("symbol"));
+}
+
+#[test]
+fn tree_with_node_ids() {
+    sexp_edit()
+        .args(["tree", "--node-ids"])
+        .write_stdin("(foo bar)")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("#0"))
+        .stdout(predicates::str::contains("#1"));
+}
+
+#[test]
+fn tree_json_output() {
+    let output = sexp_edit()
+        .args(["tree", "--json"])
+        .write_stdin("(foo bar)")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["type"], "file");
+    assert!(json["children"].is_array());
+}
+
+#[test]
+fn tree_depth_limit() {
+    let output = sexp_edit()
+        .args(["tree", "--depth", "1"])
+        .write_stdin("(foo (bar (baz)))")
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Should show the list but not descend into nested children
+    assert!(stdout.contains("list"));
+}
+
+#[test]
+fn tree_file_arg() {
+    sexp_edit()
+        .args(["tree", "tests/fixtures/already_correct.clj"])
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("list"))
+        .stdout(predicates::str::contains("symbol"));
+}
+
+// =========================================================================
+// check subcommand
+// =========================================================================
+
+#[test]
+fn check_valid_and_formatted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    // Write already-formatted content
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    sexp_edit().arg("check").arg(&path).assert().success();
+}
+
+#[test]
+fn check_valid_but_unformatted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(  foo   bar  )").unwrap();
+
+    sexp_edit().arg("check").arg(&path).assert().code(1);
+}
+
+#[test]
+fn check_invalid_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar").unwrap();
+
+    sexp_edit().arg("check").arg(&path).assert().code(1);
+}
+
+#[test]
+fn check_multiple_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let p1 = dir.path().join("a.clj");
+    let p2 = dir.path().join("b.clj");
+    fs::write(&p1, "(foo)\n").unwrap();
+    fs::write(&p2, "(bar)\n").unwrap();
+
+    sexp_edit()
+        .arg("check")
+        .arg(&p1)
+        .arg(&p2)
+        .assert()
+        .success();
+}
