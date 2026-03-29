@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use serde::Deserialize;
+
+use crate::indent_rules::{IndentRules, IndentStyle};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -10,6 +13,10 @@ pub struct FormatConfig {
     pub trailing_newline: bool,
     pub blank_lines_between_top_level: usize,
     pub one_line_threshold: usize,
+    /// User-specified indent rule overrides (form name -> indent style).
+    /// Merged on top of language defaults.
+    #[serde(default)]
+    pub indent_rules: HashMap<String, IndentStyle>,
 }
 
 impl Default for FormatConfig {
@@ -20,7 +27,19 @@ impl Default for FormatConfig {
             trailing_newline: true,
             blank_lines_between_top_level: 1,
             one_line_threshold: 40,
+            indent_rules: HashMap::new(),
         }
+    }
+}
+
+impl FormatConfig {
+    /// Build the effective indent rules: language defaults merged with user overrides.
+    pub fn effective_indent_rules(&self, lang: Option<crate::language::Language>) -> IndentRules {
+        let mut rules = crate::indent_rules::default_rules(lang);
+        for (name, style) in &self.indent_rules {
+            rules.insert(name.clone(), *style);
+        }
+        rules
     }
 }
 

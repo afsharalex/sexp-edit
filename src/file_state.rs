@@ -20,6 +20,12 @@ pub struct NodeInfo {
     pub children: Vec<NodeId>,
 }
 
+/// A snapshot of source text for undo/redo.
+#[derive(Debug, Clone)]
+struct Snapshot {
+    source: String,
+}
+
 /// Per-file state maintained by the MCP server.
 #[derive(Debug)]
 pub struct FileState {
@@ -30,6 +36,8 @@ pub struct FileState {
     pub node_map: HashMap<NodeId, NodeInfo>,
     pub next_id: NodeId,
     pub dirty: bool,
+    undo_stack: Vec<Snapshot>,
+    redo_stack: Vec<Snapshot>,
 }
 
 impl FileState {
@@ -48,6 +56,8 @@ impl FileState {
             node_map: HashMap::new(),
             next_id: 0,
             dirty: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
         state.assign_ids();
         Ok(state)
@@ -65,9 +75,57 @@ impl FileState {
             node_map: HashMap::new(),
             next_id: 0,
             dirty: false,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
         };
         state.assign_ids();
         state
+    }
+
+    /// Save current state to undo stack before a mutation.
+    fn push_undo(&mut self) {
+        self.undo_stack.push(Snapshot {
+            source: self.source.clone(),
+        });
+        self.redo_stack.clear();
+    }
+
+    /// Undo the last mutation.
+    pub fn undo(&mut self) -> Result<(), String> {
+        let snapshot = self
+            .undo_stack
+            .pop()
+            .ok_or_else(|| "Nothing to undo".to_string())?;
+
+        self.redo_stack.push(Snapshot {
+            source: self.source.clone(),
+        });
+
+        self.restore_from_source(snapshot.source);
+        Ok(())
+    }
+
+    /// Redo the last undone mutation.
+    pub fn redo(&mut self) -> Result<(), String> {
+        let snapshot = self
+            .redo_stack
+            .pop()
+            .ok_or_else(|| "Nothing to redo".to_string())?;
+
+        self.undo_stack.push(Snapshot {
+            source: self.source.clone(),
+        });
+
+        self.restore_from_source(snapshot.source);
+        Ok(())
+    }
+
+    /// Restore state from a source string.
+    fn restore_from_source(&mut self, source: String) {
+        let result = parser::parse(&source, self.language);
+        self.source = source;
+        self.root = result.root;
+        self.assign_ids();
     }
 
     /// Assign node IDs via depth-first pre-order traversal.
@@ -341,7 +399,9 @@ impl FileState {
     }
 
     /// Re-serialize the tree to source text and re-parse for consistent state.
+    /// Automatically saves an undo snapshot before mutating.
     fn reserialize(&mut self) {
+        self.push_undo();
         let config = FormatConfig::default();
         self.source = formatter::format_tree(&self.root, &config);
         let result = parser::parse(&self.source, self.language);
@@ -1036,6 +1096,70 @@ mod tests {
         assert!(state.source.contains("baz"));
         assert!(!state.source.contains("bar"));
         assert!(state.source.contains("foo"));
+    }
+
+    #[test]
+    fn undo_redo() {
+        let mut state = FileState::from_text("test.clj", "(foo bar)", None);
+        let original = state.source.clone();
+
+        // Mutate
+        let root = state.get_node(0).unwrap();
+        let list_id = root.children[0];
+        let list = state.get_node(list_id).unwrap();
+        let bar_id = list.children[1];
+        state.replace_node(bar_id, "baz", false).unwrap();
+        assert!(state.source.contains("baz"));
+
+        // Undo
+        state.undo().unwrap();
+        assert_eq!(state.source, original);
+        assert!(!state.source.contains("baz"));
+
+        // Redo
+        state.redo().unwrap();
+        assert!(state.source.contains("baz"));
+    }
+
+    #[test]
+    fn undo_nothing() {
+        let mut state = FileState::from_text("test.clj", "(foo bar)", None);
+        assert!(state.undo().is_err());
+    }
+
+    #[test]
+    fn redo_nothing() {
+        let mut state = FileState::from_text("test.clj", "(foo bar)", None);
+        assert!(state.redo().is_err());
+    }
+
+    #[test]
+    fn multiple_undo() {
+        let mut state = FileState::from_text("test.clj", "(foo bar baz)", None);
+        let original = state.source.clone();
+
+        // First mutation
+        let root = state.get_node(0).unwrap();
+        let list_id = root.children[0];
+        let list = state.get_node(list_id).unwrap();
+        let bar_id = list.children[1];
+        state.replace_node(bar_id, "x", false).unwrap();
+        let after_first = state.source.clone();
+
+        // Second mutation
+        let root = state.get_node(0).unwrap();
+        let list_id = root.children[0];
+        let list = state.get_node(list_id).unwrap();
+        let baz_id = list.children[2];
+        state.replace_node(baz_id, "y", false).unwrap();
+
+        // Undo second
+        state.undo().unwrap();
+        assert_eq!(state.source, after_first);
+
+        // Undo first
+        state.undo().unwrap();
+        assert_eq!(state.source, original);
     }
 
     #[test]

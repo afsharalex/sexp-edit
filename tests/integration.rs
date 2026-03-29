@@ -1200,3 +1200,119 @@ fn mcp_diff() {
     assert_eq!(sc["has_changes"], true);
     assert!(sc["diff"].as_str().unwrap().contains("baz"));
 }
+
+// =========================================================================
+// MCP undo/redo and eval (B.4)
+// =========================================================================
+
+#[test]
+fn mcp_undo_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    // Open, replace bar->baz, then undo, then redo
+    let open_req = format!(
+        r#"{{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{{"name":"sexp_open","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let replace_req = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_replace","arguments":{{"path":"{}","node_id":3,"expr":"baz"}}}}}}"#,
+        path.display()
+    );
+    let undo_req = format!(
+        r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"sexp_undo","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let redo_req = format!(
+        r#"{{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{{"name":"sexp_redo","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+
+    // Open + replace + undo
+    let msgs = format!(
+        "{}\n{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        replace_req,
+        undo_req
+    );
+    let output = mcp_call(&msgs);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last = stdout.lines().last().unwrap();
+    let json: serde_json::Value = serde_json::from_str(last).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    // After undo, should have "bar" back
+    assert!(sc["tree"].as_str().unwrap().contains("bar"));
+
+    // Now open again + replace + undo + redo
+    let msgs2 = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        open_req,
+        replace_req,
+        undo_req,
+        redo_req
+    );
+    let output2 = mcp_call(&msgs2);
+    let stdout2 = String::from_utf8_lossy(&output2.stdout);
+    let last2 = stdout2.lines().last().unwrap();
+    let json2: serde_json::Value = serde_json::from_str(last2).unwrap();
+    let sc2 = &json2["result"]["structuredContent"];
+    assert_eq!(sc2["success"], true);
+    // After redo, should have "baz" again
+    assert!(sc2["tree"].as_str().unwrap().contains("baz"));
+}
+
+#[test]
+fn mcp_undo_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.clj");
+    fs::write(&path, "(foo bar)\n").unwrap();
+
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"sexp_undo","arguments":{{"path":"{}"}}}}}}"#,
+        path.display()
+    );
+    let json = open_then_call(&path, &call);
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], false);
+    assert!(sc["error"].as_str().unwrap().contains("Nothing to undo"));
+}
+
+#[test]
+fn mcp_eval_echo() {
+    // Use echo as a simple "REPL" — just verifies the plumbing works
+    let response = init_then(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sexp_eval","arguments":{"expr":"(+ 1 2)","command":"cat"}}}"#,
+    );
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], true);
+    assert!(sc["stdout"].as_str().unwrap().contains("(+ 1 2)"));
+}
+
+#[test]
+fn mcp_eval_bad_command() {
+    let response = init_then(
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"sexp_eval","arguments":{"expr":"(+ 1 2)","command":"nonexistent_repl_command_12345"}}}"#,
+    );
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let sc = &json["result"]["structuredContent"];
+    assert_eq!(sc["success"], false);
+    assert!(sc["stderr"].as_str().unwrap().contains("Failed to start"));
+}
+
+#[test]
+fn mcp_tools_list_includes_undo_redo_eval() {
+    let response = init_then(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let json: serde_json::Value = serde_json::from_str(&response).unwrap();
+    let tools = json["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"sexp_undo"));
+    assert!(names.contains(&"sexp_redo"));
+    assert!(names.contains(&"sexp_eval"));
+}

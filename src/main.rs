@@ -5,6 +5,7 @@ mod error;
 mod file_state;
 mod fmt_cmd;
 mod formatter;
+mod indent_rules;
 mod language;
 mod mcp_server;
 mod output;

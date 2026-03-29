@@ -199,6 +199,16 @@ pub struct DiffRequest {
     pub path: String,
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+pub struct EvalRequest {
+    #[schemars(description = "S-expression to evaluate")]
+    pub expr: String,
+    #[schemars(
+        description = "REPL command to pipe the expression to (e.g., 'clojure', 'sbcl --script', 'guile')"
+    )]
+    pub command: String,
+}
+
 // ---------------------------------------------------------------------------
 // Response types
 // ---------------------------------------------------------------------------
@@ -280,6 +290,23 @@ struct SaveResponse {
 struct DiffResponse {
     has_changes: bool,
     diff: String,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct UndoRedoResponse {
+    success: bool,
+    tree: String,
+    node_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+struct EvalResponse {
+    success: bool,
+    stdout: String,
+    stderr: String,
+    exit_code: Option<i32>,
 }
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
@@ -999,6 +1026,112 @@ impl SexpEditServer {
             Err(e) => Json(DiffResponse {
                 has_changes: false,
                 diff: format!("Error: {}", e),
+            }),
+        }
+    }
+
+    // ---- Undo / Redo ----
+
+    #[tool(
+        name = "sexp_undo",
+        description = "Undo the last mutation to a file. Returns the restored tree."
+    )]
+    async fn sexp_undo(&self, Parameters(req): Parameters<FileRequest>) -> Json<UndoRedoResponse> {
+        match self.with_session(&req.path, |state| {
+            state.undo()?;
+            Ok(UndoRedoResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(UndoRedoResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    #[tool(
+        name = "sexp_redo",
+        description = "Redo the last undone mutation to a file. Returns the restored tree."
+    )]
+    async fn sexp_redo(&self, Parameters(req): Parameters<FileRequest>) -> Json<UndoRedoResponse> {
+        match self.with_session(&req.path, |state| {
+            state.redo()?;
+            Ok(UndoRedoResponse {
+                success: true,
+                tree: state.render_tree(None, true),
+                node_count: state.node_map.len(),
+                error: None,
+            })
+        }) {
+            Ok(resp) => Json(resp),
+            Err(e) => Json(UndoRedoResponse {
+                success: false,
+                tree: String::new(),
+                node_count: 0,
+                error: Some(e),
+            }),
+        }
+    }
+
+    // ---- REPL ----
+
+    #[tool(
+        name = "sexp_eval",
+        description = "Evaluate an s-expression by piping it to a REPL command. The command receives the expression on stdin and its stdout/stderr are captured."
+    )]
+    async fn sexp_eval(&self, Parameters(req): Parameters<EvalRequest>) -> Json<EvalResponse> {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let parts: Vec<&str> = req.command.split_whitespace().collect();
+        if parts.is_empty() {
+            return Json(EvalResponse {
+                success: false,
+                stdout: String::new(),
+                stderr: "Empty command".to_string(),
+                exit_code: None,
+            });
+        }
+
+        let result = Command::new(parts[0])
+            .args(&parts[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+
+        match result {
+            Ok(mut child) => {
+                if let Some(ref mut stdin) = child.stdin {
+                    let _ = stdin.write_all(req.expr.as_bytes());
+                }
+                match child.wait_with_output() {
+                    Ok(output) => Json(EvalResponse {
+                        success: output.status.success(),
+                        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+                        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+                        exit_code: output.status.code(),
+                    }),
+                    Err(e) => Json(EvalResponse {
+                        success: false,
+                        stdout: String::new(),
+                        stderr: format!("Failed to wait for process: {}", e),
+                        exit_code: None,
+                    }),
+                }
+            }
+            Err(e) => Json(EvalResponse {
+                success: false,
+                stdout: String::new(),
+                stderr: format!("Failed to start '{}': {}", req.command, e),
+                exit_code: None,
             }),
         }
     }

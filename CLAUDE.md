@@ -78,8 +78,11 @@ make all          # fmt + clippy + test + build
 - `sexp_transpose` - Swap two sibling nodes
 - `sexp_write_top_level` - Replace a top-level form by index
 - `sexp_diff` - Show diff between on-disk and in-memory state
+- `sexp_undo` - Undo the last mutation
+- `sexp_redo` - Redo the last undone mutation
 - `sexp_save` - Flush in-memory state to disk (validates first)
 - `sexp_close` - Release file session state
+- `sexp_eval` - Evaluate an expression by piping to a REPL command
 
 ## Exit codes
 
